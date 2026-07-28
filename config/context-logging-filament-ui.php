@@ -33,6 +33,13 @@ return [
             ])),
             'spx_base_url' => env('CONTEXT_LOG_FILAMENT_SPX_BASE_URL', env('APP_URL', 'http://localhost')),
             'spx_http_key' => env('CONTEXT_LOG_FILAMENT_SPX_HTTP_KEY', 'dev'),
+            'xdebug_output_dir' => env('CONTEXT_LOG_FILAMENT_XDEBUG_OUTPUT_DIR'),
+            'xdebug_container_output_dir' => env('CONTEXT_LOG_FILAMENT_XDEBUG_CONTAINER_OUTPUT_DIR', '/tmp'),
+            /*
+            | Remap container paths to host paths for source resolution (Docker/WSL).
+            | Example: '/var/www/html' => '/home/user/project'
+            */
+            'path_mappings' => [],
         ],
     ],
 

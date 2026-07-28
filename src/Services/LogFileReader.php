@@ -28,7 +28,15 @@ class LogFileReader
      *     request_id: ?string,
      *     error_count: int,
      *     profile: array<string, mixed>|null,
-     *     input: ?string
+     *     input: ?string,
+     *     job: ?string,
+     *     memory_peak: int|null,
+     *     memory_current: int|null,
+     *     query_count: int|null,
+     *     query_time_ms: float|null,
+     *     slow_query_count: int|null,
+     *     route_name: ?string,
+     *     action: ?string
      * }>
      */
     public function listEmits(array $paths, int $maxEmits, int $readBytes): array
@@ -271,6 +279,30 @@ class LogFileReader
             'input' => isset($meta['input']) && is_string($meta['input']) && $meta['input'] !== ''
                 ? $meta['input']
                 : null,
+            'job' => isset($meta['job']) && is_string($meta['job']) && $meta['job'] !== ''
+                ? $meta['job']
+                : null,
+            'memory_peak' => isset($meta['memory_peak']) && is_numeric($meta['memory_peak'])
+                ? (int) $meta['memory_peak']
+                : null,
+            'memory_current' => isset($meta['memory_current']) && is_numeric($meta['memory_current'])
+                ? (int) $meta['memory_current']
+                : null,
+            'query_count' => isset($meta['query_count']) && is_numeric($meta['query_count'])
+                ? (int) $meta['query_count']
+                : null,
+            'query_time_ms' => isset($meta['query_time_ms']) && is_numeric($meta['query_time_ms'])
+                ? (float) $meta['query_time_ms']
+                : null,
+            'slow_query_count' => isset($meta['slow_query_count']) && is_numeric($meta['slow_query_count'])
+                ? (int) $meta['slow_query_count']
+                : null,
+            'route_name' => isset($meta['route_name']) && is_string($meta['route_name']) && $meta['route_name'] !== ''
+                ? $meta['route_name']
+                : null,
+            'action' => isset($meta['action']) && is_string($meta['action']) && $meta['action'] !== ''
+                ? $meta['action']
+                : null,
         ];
     }
 
@@ -414,7 +446,7 @@ class LogFileReader
     {
         $detail = isset($context['message']) ? (string) $context['message'] : $message;
         $detail = preg_replace('/\s+/', ' ', trim($detail)) ?? $detail;
-        // Strip leading alert emoji often prefixed by Portal helpers.
+        // Strip leading alert emoji from Telegram message text.
         $detail = preg_replace('/^\x{1F6A8}\s*/u', '', $detail) ?? $detail;
         if (mb_strlen($detail) > 56) {
             $detail = mb_substr($detail, 0, 56).'…';

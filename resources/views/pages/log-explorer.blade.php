@@ -127,6 +127,9 @@
                                 @if (! empty($emit['input']))
                                     <span class="font-medium text-zinc-400">{{ $emit['route'] ?? 'tinker' }}</span>
                                     <span class="font-mono">{!! $this->highlightPhp(trim((string) $emit['input'])) !!}</span>
+                                @elseif (! empty($emit['job']))
+                                    <span class="font-medium text-zinc-300">{{ class_basename($emit['job']) }}</span>
+                                    <span class="text-zinc-500">{{ $emit['route'] ?? 'queue' }}</span>
                                 @elseif (! empty($emit['method']))
                                     <span class="font-medium text-zinc-300">{{ $emit['method'] }}</span>
                                     {{ $emit['route'] }}
@@ -134,13 +137,25 @@
                                     {{ $emit['message'] ?? 'emit' }}
                                 @endif
                             </div>
-                            <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
+                            <div class="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-zinc-500">
                                 <span>
                                     {{ $emit['event_count'] ?? 0 }} events
                                     @if (($emit['error_count'] ?? 0) > 0)
                                         · {{ $emit['error_count'] }} errors
                                     @endif
                                 </span>
+                                @if (($emit['query_count'] ?? 0) > 0)
+                                    <span>· {{ $emit['query_count'] }} queries</span>
+                                    @if (($emit['query_time_ms'] ?? 0) > 0)
+                                        <span>({{ $this->formatDuration($emit['query_time_ms']) }})</span>
+                                    @endif
+                                    @if (($emit['slow_query_count'] ?? 0) > 0)
+                                        <span class="text-amber-500">· {{ $emit['slow_query_count'] }} slow</span>
+                                    @endif
+                                @endif
+                                @if ($mem = $this->formatMemory($emit['memory_peak'] ?? null))
+                                    <span>· peak {{ $mem }}</span>
+                                @endif
                                 @if (! empty($emit['profile']['vendor']))
                                     <span class="rounded border border-violet-800/50 bg-violet-950/30 px-1 font-mono text-[10px] text-violet-300">
                                         {{ $emit['profile']['vendor'] }}
@@ -175,13 +190,19 @@
                             {{ $detail['method'] ?? '' }} {{ $detail['route'] ?? $detail['message'] ?? '' }}
                         </span>
                         @foreach ($livewireTargets as $target)
+                            @php
+                                $symbol = $target['component'].($target['method'] ? '::'.$target['method'] : '');
+                                $search = $target['action'] ?? '';
+                            @endphp
                             <button
                                 type="button"
-                                wire:click="openSource(symbol: @js($target['component'].($target['method'] ? '::'.$target['method'] : '')))"
+                                wire:click="openSource(symbol: @js($symbol), search: @js($search))"
                                 class="max-w-[min(100%,28rem)] truncate rounded border border-fuchsia-800/60 bg-fuchsia-950/30 px-1.5 py-0.5 font-mono text-[10px] text-fuchsia-200 hover:border-fuchsia-600"
+                                title="{{ $target['component'] }}"
                             >
                                 Livewire · {{ class_basename($target['component']) }}
                                 @if ($target['method']) · {{ $target['method'] }}@endif
+                                @if ($target['action']) · {{ $target['action'] }}@endif
                             </button>
                         @endforeach
                         @if (($detail['status'] ?? null) !== null)

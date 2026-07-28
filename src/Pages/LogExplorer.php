@@ -11,9 +11,11 @@ use Illuminate\Contracts\Support\Htmlable;
 use Michael4d45\ContextLoggingFilamentUi\ContextLoggingFilamentUiPlugin;
 use Michael4d45\ContextLoggingFilamentUi\Services\LogFileReader;
 use Michael4d45\ContextLoggingFilamentUi\Services\SourceFileResolver;
+use Michael4d45\ContextLoggingFilamentUi\Support\LivewireActionDecoder;
 use Michael4d45\ContextLoggingFilamentUi\Support\LogTruncate;
 use Michael4d45\ContextLoggingFilamentUi\Support\PhpHighlighter;
 use Michael4d45\ContextLoggingFilamentUi\Support\SqlHighlighter;
+use Michael4d45\ContextLoggingFilamentUi\Support\TraceFilter;
 use UnitEnum;
 
 class LogExplorer extends Page
@@ -130,6 +132,8 @@ class LogExplorer extends Page
         $this->refreshEmits();
         if ($this->selectedEmitId) {
             $this->loadDetail($this->selectedEmitId);
+        } elseif ($this->emits !== []) {
+            $this->selectEmit((string) $this->emits[0]['id']);
         }
     }
 
@@ -198,6 +202,9 @@ class LogExplorer extends Page
                     (string) ($emit['status'] ?? ''),
                     $emit['request_id'] ?? '',
                     $emit['input'] ?? '',
+                    $emit['job'] ?? '',
+                    $emit['route_name'] ?? '',
+                    $emit['action'] ?? '',
                 ]));
 
                 return str_contains($hay, strtolower($q));
@@ -293,46 +300,46 @@ class LogExplorer extends Page
         }
     }
 
-    /**
-     * @return list<array{component: string, method: ?string, action: ?string}>
-     */
     public function livewireTargets(): array
     {
-        $detail = $this->detail;
-        if (! is_array($detail) || ! preg_match('#(?:^|/)livewire(?:-[^/]+)?/update$#', (string) ($detail['route'] ?? ''))) {
+        return LivewireActionDecoder::targets($this->detail);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $requests
+     * @return list<array{path: ?string, symbol: ?string, line: ?int, exists: bool}>
+     */
+    public function checkSources(array $requests): array
+    {
+        $config = config("context-logging-filament-ui.apps.{$this->appId}", []);
+        if (! is_array($config)) {
             return [];
         }
 
-        $timeline = is_array($detail['timeline'] ?? null) ? $detail['timeline'] : [];
-        $requestEvent = collect($timeline)->first(
-            fn ($e) => is_array($e) && ($e['message'] ?? null) === 'Incoming Request',
-        );
-        if (! is_array($requestEvent)) {
-            return [];
-        }
-        $context = is_array($requestEvent['context'] ?? null) ? $requestEvent['context'] : [];
+        $resolver = app(SourceFileResolver::class);
+        $results = [];
 
-        $targets = [];
-        if (is_array($context['livewire_actions'] ?? null)) {
-            foreach ($context['livewire_actions'] as $value) {
-                if (! is_array($value)) {
-                    continue;
-                }
-                $component = (string) ($value['component'] ?? '');
-                if ($component === '' || ! str_starts_with($component, 'App\\')) {
-                    continue;
-                }
-                $method = isset($value['method']) && is_string($value['method']) ? $value['method'] : null;
-                $rawAction = isset($value['action']) && is_string($value['action']) ? $value['action'] : null;
-                $targets[] = [
-                    'component' => $component,
-                    'method' => $method,
-                    'action' => $rawAction,
-                ];
+        foreach ($requests as $request) {
+            if (! is_array($request)) {
+                continue;
             }
+
+            $path = isset($request['path']) && is_string($request['path']) ? $request['path'] : null;
+            $symbol = isset($request['symbol']) && is_string($request['symbol']) ? $request['symbol'] : null;
+            $relatedSymbol = isset($request['related_symbol']) && is_string($request['related_symbol'])
+                ? $request['related_symbol']
+                : null;
+            $line = isset($request['line']) && is_numeric($request['line']) ? (int) $request['line'] : null;
+
+            $results[] = [
+                'path' => $path,
+                'symbol' => $symbol,
+                'line' => $line,
+                'exists' => $resolver->exists($config, $path, $symbol, $relatedSymbol, $line),
+            ];
         }
 
-        return $targets;
+        return $results;
     }
 
     /**
@@ -448,6 +455,61 @@ class LogExplorer extends Page
         ]);
     }
 
+    public function xdebugProfileUrl(string $profileId, ?string $loggedPath = null): string
+    {
+        $url = $this->spxRoute('xdebug-profile', [
+            'app' => $this->appId,
+            'profileId' => $profileId,
+        ]);
+
+        if ($loggedPath !== null && $loggedPath !== '') {
+            $url .= '?'.http_build_query(['path' => $loggedPath]);
+        }
+
+        return $url;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $profile
+     */
+    public function measuredProfileUrl(?array $profile): ?string
+    {
+        if ($profile === null || $this->appId === '') {
+            return null;
+        }
+
+        $vendor = (string) ($profile['vendor'] ?? '');
+        $profileId = $profile['profile_id'] ?? null;
+        if (! is_string($profileId) || $profileId === '') {
+            return null;
+        }
+
+        if ($vendor === 'spx' && str_starts_with($profileId, 'spx-full-')) {
+            return $this->spxProfileUrl($profileId);
+        }
+
+        if ($vendor === 'xdebug' && str_starts_with($profileId, 'cachegrind.out')) {
+            $loggedPath = isset($profile['path']) && is_string($profile['path']) ? $profile['path'] : null;
+
+            return $this->xdebugProfileUrl($profileId, $loggedPath);
+        }
+
+        return null;
+    }
+
+    public function formatMemory(?int $bytes): ?string
+    {
+        if ($bytes === null || $bytes <= 0) {
+            return null;
+        }
+
+        if ($bytes < 1024 * 1024) {
+            return round($bytes / 1024, 1).' KB';
+        }
+
+        return round($bytes / (1024 * 1024), 1).' MB';
+    }
+
     /**
      * Panel-mounted SPX routes: filament.{panelId}.context-logging-filament-ui.{name}
      *
@@ -526,8 +588,12 @@ class LogExplorer extends Page
                             $context['response'][$heavy] = substr($context['response'][$heavy], 0, 8000).'… [truncated]';
                         }
                     }
-                    if (isset($context['trace']) && is_array($context['trace']) && count($context['trace']) > 24) {
-                        $context['trace'] = array_slice($context['trace'], 0, 24);
+                    if (isset($context['trace']) && is_array($context['trace'])) {
+                        $filtered = TraceFilter::filter(array_values(array_filter(
+                            $context['trace'],
+                            fn ($frame): bool => is_string($frame) && $frame !== '',
+                        )));
+                        $context['trace'] = array_slice($filtered, 0, 24);
                     }
                     $event['context'] = $context;
 

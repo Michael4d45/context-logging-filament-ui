@@ -11,6 +11,7 @@ use Filament\Support\Icons\Heroicon;
 use Illuminate\Support\Facades\Route;
 use Michael4d45\ContextLoggingFilamentUi\Http\Controllers\SpxBridgeController;
 use Michael4d45\ContextLoggingFilamentUi\Http\Controllers\SpxProfileController;
+use Michael4d45\ContextLoggingFilamentUi\Http\Controllers\XdebugProfileController;
 use Michael4d45\ContextLoggingFilamentUi\Http\Middleware\SuppressExplorerLogging;
 use Michael4d45\ContextLoggingFilamentUi\Pages\LogExplorer;
 use UnitEnum;
@@ -144,6 +145,9 @@ class ContextLoggingFilamentUiPlugin implements Plugin
                         Route::get('{app}/spx-profiles/{profileId}', SpxProfileController::class)
                             ->name('spx-profile')
                             ->where('profileId', 'spx-full-[A-Za-z0-9._-]+');
+                        Route::get('{app}/xdebug-profiles/{profileId}', XdebugProfileController::class)
+                            ->name('xdebug-profile')
+                            ->where('profileId', 'cachegrind\.out(?:\.[A-Za-z0-9._-]+)?');
                     });
             });
     }

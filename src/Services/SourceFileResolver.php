@@ -128,23 +128,25 @@ final class SourceFileResolver
         }
 
         $containerRoot = rtrim((string) ($appConfig['container_root'] ?? '/var/www/html'), '/');
+        $pathMappings = $this->normalizePathMappings($appConfig['path_mappings'] ?? []);
+        $allowedRoots = $this->allowedRoots($root, $pathMappings);
         $line = $requestedLine;
         $method = null;
         $resolved = null;
         $meta = [];
 
         if ($symbol !== null && $symbol !== '') {
-            [$resolved, $method] = $this->resolveAppSymbol($root, $symbol);
+            [$resolved, $method] = $this->resolveSymbol($root, $containerRoot, $pathMappings, $allowedRoots, $symbol);
         } elseif ($requestedPath !== null && $requestedPath !== '') {
             [$path, $pathLine] = $this->splitPathAndLine($requestedPath);
             $line ??= $pathLine;
-            $resolved = $this->resolvePath($root, $containerRoot, $path);
+            $resolved = $this->resolvePath($root, $containerRoot, $pathMappings, $allowedRoots, $path);
 
             if (str_contains(str_replace('\\', '/', $resolved), '/storage/framework/views/')) {
                 $compiledPath = $resolved;
                 $bladePath = $this->compiledBladeSource($compiledPath);
                 if ($bladePath !== null) {
-                    $bladeResolved = $this->resolvePath($root, $containerRoot, $bladePath);
+                    $bladeResolved = $this->resolvePath($root, $containerRoot, $pathMappings, $allowedRoots, $bladePath);
                     $meta['compiled_path'] = $this->displayPath($root, $compiledPath);
                     $meta['blade_path'] = $this->displayPath($root, $bladeResolved);
                     $resolved = $bladeResolved;
@@ -153,7 +155,7 @@ final class SourceFileResolver
 
                 if ($relatedSymbol !== null && $relatedSymbol !== '') {
                     try {
-                        [$relatedPath, $relatedMethod] = $this->resolveAppSymbol($root, $relatedSymbol);
+                        [$relatedPath, $relatedMethod] = $this->resolveSymbol($root, $containerRoot, $pathMappings, $allowedRoots, $relatedSymbol);
                         $meta['related_symbol'] = $relatedSymbol;
                         $resolved = $relatedPath;
                         $method = $relatedMethod;
@@ -169,10 +171,10 @@ final class SourceFileResolver
             throw new RuntimeException('No source path or application symbol was provided');
         }
 
-        $this->assertWithinRoot($root, $resolved);
+        $displayRoot = $this->displayRoot($allowedRoots, $resolved);
 
         return [
-            'root' => $root,
+            'root' => $displayRoot,
             'resolved' => $resolved,
             'line' => $line,
             'method' => $method,
@@ -192,10 +194,23 @@ final class SourceFileResolver
         return [trim($value), null];
     }
 
-    private function resolvePath(string $root, string $containerRoot, string $path): string
-    {
+    /**
+     * @param  array<string, string>  $pathMappings
+     * @param  list<string>  $allowedRoots
+     */
+    private function resolvePath(
+        string $root,
+        string $containerRoot,
+        array $pathMappings,
+        array $allowedRoots,
+        string $path,
+    ): string {
         $path = str_replace('\\', '/', trim($path));
-        if ($containerRoot !== '' && ($path === $containerRoot || str_starts_with($path, $containerRoot.'/'))) {
+        $mappedPrefix = $this->longestMatchingPrefix($path, array_keys($pathMappings));
+
+        if ($mappedPrefix !== null) {
+            $path = rtrim($pathMappings[$mappedPrefix], '/').substr($path, strlen($mappedPrefix));
+        } elseif ($containerRoot !== '' && ($path === $containerRoot || str_starts_with($path, $containerRoot.'/'))) {
             $path = $root.substr($path, strlen($containerRoot));
         } elseif (! str_starts_with($path, '/')) {
             $path = $root.'/'.ltrim($path, '/');
@@ -206,7 +221,7 @@ final class SourceFileResolver
             throw new RuntimeException("Source file not found: {$path}");
         }
 
-        $this->assertWithinRoot($root, $resolved);
+        $this->assertWithinAllowedRoots($allowedRoots, $resolved);
 
         return $resolved;
     }
@@ -214,19 +229,30 @@ final class SourceFileResolver
     /**
      * @return array{string, string|null}
      */
-    private function resolveAppSymbol(string $root, string $symbol): array
-    {
+    /**
+     * @param  array<string, string>  $pathMappings
+     * @param  list<string>  $allowedRoots
+     * @return array{string, string|null}
+     */
+    private function resolveSymbol(
+        string $root,
+        string $containerRoot,
+        array $pathMappings,
+        array $allowedRoots,
+        string $symbol,
+    ): array {
         $symbol = ltrim($symbol, '\\');
         [$class, $methodPart] = array_pad(explode('::', $symbol, 2), 2, null);
-        if (! str_starts_with($class, 'App\\')) {
-            throw new RuntimeException("Only App\\ symbols can be resolved: {$class}");
+        if (! is_string($class) || $class === '' || ! str_contains($class, '\\')) {
+            throw new RuntimeException("Invalid class symbol: {$symbol}");
         }
 
-        $relative = 'app/'.str_replace('\\', '/', substr($class, 4)).'.php';
-        $resolved = realpath($root.'/'.$relative);
-        if ($resolved === false || ! is_file($resolved)) {
-            throw new RuntimeException("Application class source not found: {$relative}");
+        $resolved = $this->locateClassFile($root, $containerRoot, $pathMappings, $allowedRoots, $class);
+        if ($resolved === null) {
+            throw new RuntimeException("Class source not found: {$class}");
         }
+
+        $this->assertWithinAllowedRoots($allowedRoots, $resolved);
 
         $method = null;
         if (is_string($methodPart) && preg_match('/\A([A-Za-z_][A-Za-z0-9_]*)/', $methodPart, $matches)) {
@@ -234,6 +260,89 @@ final class SourceFileResolver
         }
 
         return [$resolved, $method];
+    }
+
+    /**
+     * Resolve a class to a file via Composer classmap, then PSR-4, then App\ convention.
+     */
+    /**
+     * @param  array<string, string>  $pathMappings
+     * @param  list<string>  $allowedRoots
+     */
+    private function locateClassFile(
+        string $root,
+        string $containerRoot,
+        array $pathMappings,
+        array $allowedRoots,
+        string $class,
+    ): ?string {
+        $classmap = $this->composerMap($root, 'autoload_classmap.php');
+        if (isset($classmap[$class]) && is_string($classmap[$class])) {
+            try {
+                return $this->resolvePath($root, $containerRoot, $pathMappings, $allowedRoots, $classmap[$class]);
+            } catch (RuntimeException) {
+                // Fall through to PSR-4 / App convention.
+            }
+        }
+
+        $psr4 = $this->composerMap($root, 'autoload_psr4.php');
+        if ($psr4 !== []) {
+            $prefixes = array_keys($psr4);
+            usort($prefixes, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+            foreach ($prefixes as $prefix) {
+                if (! str_starts_with($class, $prefix)) {
+                    continue;
+                }
+                $relative = str_replace('\\', '/', substr($class, strlen($prefix))).'.php';
+                $dirs = $psr4[$prefix] ?? [];
+                if (! is_array($dirs)) {
+                    continue;
+                }
+                foreach ($dirs as $dir) {
+                    if (! is_string($dir) || $dir === '') {
+                        continue;
+                    }
+                    try {
+                        return $this->resolvePath(
+                            $root,
+                            $containerRoot,
+                            $pathMappings,
+                            $allowedRoots,
+                            rtrim($dir, '/\\').'/'.$relative,
+                        );
+                    } catch (RuntimeException) {
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if (str_starts_with($class, 'App\\')) {
+            $relative = 'app/'.str_replace('\\', '/', substr($class, 4)).'.php';
+            try {
+                return $this->resolvePath($root, $containerRoot, $pathMappings, $allowedRoots, $relative);
+            } catch (RuntimeException) {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function composerMap(string $root, string $filename): array
+    {
+        $path = $root.'/vendor/composer/'.$filename;
+        if (! is_file($path)) {
+            return [];
+        }
+
+        /** @var mixed $map */
+        $map = require $path;
+
+        return is_array($map) ? $map : [];
     }
 
     private function compiledBladeSource(string $compiledPath): ?string
@@ -294,11 +403,106 @@ final class SourceFileResolver
         return null;
     }
 
-    private function assertWithinRoot(string $root, string $path): void
+    /**
+     * @param  mixed  $pathMappings
+     * @return array<string, string>
+     */
+    private function normalizePathMappings(mixed $pathMappings): array
     {
-        if ($path !== $root && ! str_starts_with($path, $root.DIRECTORY_SEPARATOR)) {
-            throw new RuntimeException('Source path is outside the configured application root');
+        if (! is_array($pathMappings)) {
+            return [];
         }
+
+        $normalized = [];
+        foreach ($pathMappings as $containerPrefix => $hostPath) {
+            if (! is_string($containerPrefix) || ! is_string($hostPath) || $hostPath === '') {
+                continue;
+            }
+
+            $containerPrefix = rtrim(str_replace('\\', '/', trim($containerPrefix)), '/');
+            if ($containerPrefix === '') {
+                continue;
+            }
+
+            $resolvedHost = realpath($hostPath);
+            if ($resolvedHost === false || ! is_dir($resolvedHost)) {
+                continue;
+            }
+
+            $normalized[$containerPrefix] = $resolvedHost;
+        }
+
+        uksort(
+            $normalized,
+            static fn (string $a, string $b): int => strlen($b) <=> strlen($a),
+        );
+
+        return $normalized;
+    }
+
+    /**
+     * @param  array<string, string>  $pathMappings
+     * @return list<string>
+     */
+    private function allowedRoots(string $root, array $pathMappings): array
+    {
+        $roots = [$root];
+
+        foreach ($pathMappings as $hostPath) {
+            if (! in_array($hostPath, $roots, true)) {
+                $roots[] = $hostPath;
+            }
+        }
+
+        return $roots;
+    }
+
+    /**
+     * @param  list<string>  $allowedRoots
+     */
+    private function assertWithinAllowedRoots(array $allowedRoots, string $path): void
+    {
+        foreach ($allowedRoots as $root) {
+            if ($path === $root || str_starts_with($path, $root.DIRECTORY_SEPARATOR)) {
+                return;
+            }
+        }
+
+        throw new RuntimeException('Source path is outside the configured application root');
+    }
+
+    /**
+     * @param  list<string>  $allowedRoots
+     */
+    private function displayRoot(array $allowedRoots, string $path): string
+    {
+        foreach ($allowedRoots as $root) {
+            if ($path === $root || str_starts_with($path, $root.DIRECTORY_SEPARATOR)) {
+                return $root;
+            }
+        }
+
+        return $allowedRoots[0];
+    }
+
+    /**
+     * @param  list<string>  $prefixes
+     */
+    private function longestMatchingPrefix(string $path, array $prefixes): ?string
+    {
+        $matched = null;
+
+        foreach ($prefixes as $prefix) {
+            if ($path !== $prefix && ! str_starts_with($path, $prefix.'/')) {
+                continue;
+            }
+
+            if ($matched === null || strlen($prefix) > strlen($matched)) {
+                $matched = $prefix;
+            }
+        }
+
+        return $matched;
     }
 
     private function displayPath(string $root, string $path): string

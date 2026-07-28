@@ -1,14 +1,18 @@
 @php
-    $profileId = $this->detail['profile']['profile_id'] ?? null;
-    $profileUrl = is_string($profileId) && $profileId !== ''
-        ? $this->spxProfileUrl($profileId)
-        : null;
+    $profile = is_array($this->detail['profile'] ?? null) ? $this->detail['profile'] : null;
+    $profileUrl = $this->measuredProfileUrl($profile);
+    $profileVendor = is_string($profile['vendor'] ?? null) ? $profile['vendor'] : 'spx';
     $allEvents = is_array($this->detail['timeline'] ?? null) ? $this->detail['timeline'] : [];
 @endphp
 
 @if ($profileUrl === null)
     <div class="rounded border border-violet-900/50 bg-violet-950/20 px-3 py-4 text-xs text-violet-200">
-        This emit has no SPX full-report id. Enable full SPX reports to use the profiler-backed flamegraph.
+        @if ($profile !== null && ($profile['vendor'] ?? null) === 'xdebug')
+            This emit has an Xdebug cachegrind profile but it could not be loaded. Mount
+            <code class="text-violet-100">xdebug_output_dir</code> on the explorer host and ensure the cachegrind file is readable.
+        @else
+            This emit has no measured profile id (SPX full report or Xdebug cachegrind). Enable profiling to use the profiler-backed flamegraph.
+        @endif
     </div>
 @else
     <div
@@ -23,7 +27,7 @@
         class="space-y-2"
     >
         <template x-if="loading">
-            <div class="text-xs text-violet-300">Loading measured SPX call frames…</div>
+            <div class="text-xs text-violet-300">Loading measured profile call frames…</div>
         </template>
 
         <template x-if="!loading && error">
@@ -33,7 +37,7 @@
         <template x-if="!loading && !error && profile">
             <div class="space-y-2">
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-500">
-                    <span class="font-medium text-violet-300">Measured by SPX</span>
+                    <span class="font-medium text-violet-300">Measured by {{ strtoupper($profileVendor) }}</span>
                     <span x-text="Number(profile.recorded_call_count || 0).toLocaleString() + ' calls recorded'"></span>
                     <span x-text="frameLayout.visibleFrameCount.toLocaleString() + ' visible frames'"></span>
                     <span x-text="'≥ ' + formatDuration(profile.min_duration_ms)"></span>
@@ -316,6 +320,10 @@
                 for (let i = 0; i < frame.length; i++) h = (h * 31 + frame.charCodeAt(i)) | 0;
                 return this.flamePalette[Math.abs(h) % this.flamePalette.length];
             },
+            isNamespacedSymbol(name) {
+                if (!name.includes('\\') || name.includes('.php') || name === '{closure}') return false;
+                return /^[A-Za-z_][A-Za-z0-9_\\]*(::.+)?$/.test(name);
+            },
             isVendorFrame(frame) {
                 const name = String(frame.function).replaceAll('\\', '/');
                 if (name.includes('/vendor/') || name.includes('/extra-packages/vendor/')) return true;
@@ -332,10 +340,11 @@
             },
 
             sourceRequestForFrame(frame) {
-                if (String(frame.function).startsWith('App\\') && String(frame.function).includes('::')) {
-                    return { symbol: frame.function };
+                const fn = String(frame.function);
+                if (this.isNamespacedSymbol(fn)) {
+                    return { symbol: fn };
                 }
-                if (String(frame.function).includes('.php')) {
+                if (fn.includes('.php')) {
                     const request = { path: frame.function };
                     if (String(frame.function).includes('/storage/framework/views/')) {
                         let parentId = frame.parent_call_id;
